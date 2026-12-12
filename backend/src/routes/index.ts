@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { authRouter } from "../modules/auth/auth.routes.js";
+import { eventsRouter } from "../modules/events/events.routes.js";
 
 export const healthRouter = Router();
 healthRouter.get("/health", (_request, response) => {
@@ -8,3 +9,4 @@ healthRouter.get("/health", (_request, response) => {
 
 export const apiRouter = Router();
 apiRouter.use("/auth", authRouter);
+apiRouter.use("/events", eventsRouter);

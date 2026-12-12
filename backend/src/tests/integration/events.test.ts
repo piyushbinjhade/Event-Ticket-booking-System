@@ -8,6 +8,17 @@ import { testPrisma } from "./setup.js";
 
 type Role = "USER" | "ADMIN";
 type AuthContext = { userId: string; token: string };
+type EventSearchFilters = {
+  name?: string;
+  venue?: string;
+  category?: string;
+  startDate?: string;
+  endDate?: string;
+  minPricePaise?: string;
+  maxPricePaise?: string;
+  page?: string;
+  pageSize?: string;
+};
 type EventResponse = {
   id: string;
   eventCode: string;
@@ -86,7 +97,7 @@ async function readEventRow(id: string) {
   return rows[0];
 }
 
-async function search(context: AuthContext, filters: Record<string, string>) {
+async function search(context: AuthContext, filters: EventSearchFilters) {
   return request(app)
     .get("/api/events/search")
     .set(authorized(context))
