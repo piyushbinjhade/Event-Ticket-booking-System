@@ -26,6 +26,7 @@ describe("server startup configuration", () => {
 
     expect(serverMocks.listen).toHaveBeenCalledWith(
       serverMocks.configuredPort,
+      "0.0.0.0",
       expect.any(Function),
     );
   });
