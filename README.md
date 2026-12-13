@@ -2,6 +2,10 @@
 
 A full-stack event ticket booking application with a TypeScript/Express API, PostgreSQL persistence, JWT authentication, and a React single-page frontend. Users can discover upcoming events and manage their bookings; administrators can manage events and ticket capacity.
 
+**Live application:** [Frontend on Vercel](https://event-ticket-booking-system-three-navy.vercel.app)  
+**Backend API:** [Backend on Render](https://event-ticket-booking-system-g5q5.onrender.com)  
+**Health check:** [`GET /health`](https://event-ticket-booking-system-g5q5.onrender.com/health)
+
 ## Features
 
 - Email/password registration and login with bcrypt password hashing and JWT authentication.
@@ -104,21 +108,47 @@ All API routes are under `/api`. Event and booking routes require a JWT bearer t
 
 Search dates must be ISO datetimes with a timezone offset or `Z`; price filters are integer paise. Event codes are unique. Booking requests for past events, insufficient seats, invalid ticket counts, and repeated or late cancellations are rejected. Cancellation is restricted to the booking owner. Seat changes and booking state changes use database transactions to preserve seat availability under concurrent booking requests.
 
+## Screenshots
+
+The following screenshots were supplied from the running application. The four production captures show the deployed site; the final image is explicitly identified as a local-development login capture.
+
+### Admin event management
+
+![Admin event management page](docs/screenshots/admin-event-management.png)
+
+### Upcoming events and search
+
+![Upcoming events page with search filters](docs/screenshots/upcoming-events.png)
+
+### Booking history
+
+![My bookings page showing confirmed and cancelled bookings](docs/screenshots/my-bookings.png)
+
+### Production login
+
+![Production sign-in page](docs/screenshots/production-login.png)
+
+### Local development login
+
+![Local development sign-in page](docs/screenshots/local-development-login.png)
+
 ## Tests and checks
 
-Results below were run against the current working tree:
+Results below were run against the working tree during final verification:
 
 | Area | Command (from the relevant package directory) | Result |
 |---|---|---|
-| Backend unit tests | `npm.cmd run test` | 12 files, 132 tests passed |
-| Backend integration tests | `npm.cmd run test:integration` | 3 files, 77 tests passed against the configured local test database |
+| Backend unit tests | `npm.cmd test` | 12 files, **143 tests passed** |
+| Backend integration tests | `npm.cmd run test:integration` | 3 files, **77 tests passed** against the local `event_ticket_booking_test` database |
 | Backend TypeScript | `npm.cmd run typecheck` | Passed |
 | Backend production build | `npm.cmd run build` | Passed; Prisma Client generated and TypeScript build completed |
-| Frontend tests | `npm.cmd run test` | 7 files, 85 tests passed |
+| Frontend tests | `npm.cmd test` | 7 files, **85 tests passed** |
 | Frontend TypeScript | `npm.cmd run typecheck` | Passed |
 | Frontend production build | `npm.cmd run build` | Passed |
 
-No lint script is currently defined in either package, so lint was not run. The integration-test setup reads `TEST_DATABASE_URL` and validates that it points to the local `event_ticket_booking_test` database; it does not fall back to `DATABASE_URL`.
+**Total automated tests: 305 passed** (143 backend unit + 77 backend integration + 85 frontend). The integration-test setup reads `TEST_DATABASE_URL`, validates that it points to the local `event_ticket_booking_test` database, and does not fall back to `DATABASE_URL`.
+
+No lint script is currently defined in either package, so lint was not run. Passing automated tests and builds reduce deployment risk but do not guarantee that production will never encounter an issue.
 
 ## Deployment
 
@@ -136,26 +166,24 @@ No lint script is currently defined in either package, so lint was not run. The 
 - Set `VITE_API_BASE_URL` to the deployed backend origin.
 - `frontend/vercel.json` rewrites SPA paths to `/index.html`.
 
-The repository does not verify dashboard-level Render/Vercel settings or the deployed admin login flow. In particular, confirm Vercel's Root Directory and all production environment values in their dashboards before relying on a deployment.
+### Production verification
 
-## Screenshots
-
-Screenshots are not included yet. Add genuine captures of the finished application under `docs/screenshots/` and link them here; no placeholder images are presented as application screenshots.
+The deployed application was manually checked after deployment. User sign-in, the upcoming-events page, booking history, admin sign-in, and the admin event-management page were verified in the live application. The screenshots above document those UI flows. This is a manual smoke check, separate from the automated local test suites.
 
 ## Submission readiness
 
-- **Implemented:** Backend auth, event and booking APIs; database-backed persistence; frontend user/admin flows; role authorization; transaction-backed booking/cancellation; local setup and test results.
-- **Requires user action:** Add original full ChatGPT, Codex, and Copilot conversation exports under `prompts/` in the assessment-required unedited format. The folders are prepared, but exports were not available in this checkout.
-- **Not applicable:** Claude was not used for this assessment; no Claude history is claimed or fabricated.
-- **Requires user action:** Capture and add real UI screenshots.
-- **Requires manual verification:** Confirm the fresh-repository/first-commit requirement, commit history and AI co-author trailers, deployed Render/Vercel environment values, Vercel Root Directory, and live production admin login. No commits or production database operations were performed as part of this documentation and verification work.
+- **Implemented:** Backend authentication, event and booking APIs; database-backed persistence; frontend user/admin flows; role authorization; transaction-backed booking and cancellation; local setup and test results.
+- **Manually verified:** The deployed application and admin functionality were checked in production.
+- **AI conversation exports:** Original, unedited ChatGPT, Codex, and GitHub Copilot conversation exports should be added under their respective `prompts/` folders if required by the assessment. `prompts/chatgpt/USAGE-SUMMARY.md` is an authored summary and is **not** a complete original conversation export. No transcript has been fabricated.
+- **Claude:** Claude was not used for this assessment. `prompts/claude/README.md` records this; no Claude conversation is claimed.
+- **Git/submission checks:** Confirm the required first-commit timing, commit history and any AI co-author trailer requirements against the assessment instructions. Verify the final pushed GitHub repository and deployment dashboard settings before submission.
 - **Not configured:** No GitHub Actions workflow or lint command is present in the repository.
 
 ## My AI Usage
 
 The AI tools used during this assessment were:
 
-- **ChatGPT (OpenAI):** Assignment analysis, architecture and implementation planning, debugging assistance, technical discussions, prompt preparation, and documentation.
+- **ChatGPT (OpenAI):** Assignment analysis, architecture and implementation planning, debugging assistance, technical discussions, prompt preparation, deployment troubleshooting, test planning, and documentation.
 - **OpenAI Codex:** Assistance with backend setup and initial development tasks.
 - **GitHub Copilot:** Code and test development assistance, repository-level changes, and documentation support.
 
@@ -163,8 +191,8 @@ I reviewed the suggestions and remain responsible for validating the implementat
 
 AI helped me work more efficiently by breaking the assignment into manageable tasks, clarifying the architecture, suggesting implementation approaches, helping me investigate errors, and speeding up test planning and documentation.
 
-However, I did not rely on AI-generated output without reviewing it. I personally studied the assignment requirements and architecture, checked the authentication and role-based access flow, reviewed the database and API design, and examined the suggested code changes and tests. I also ran the relevant commands and checked their actual outputs, including database migrations and the deployed backend health endpoint.
+However, I did not rely on AI-generated output without reviewing it. I studied the assignment requirements and architecture, checked the authentication and role-based access flow, reviewed the database and API design, and examined the suggested code changes and tests. I also ran the relevant commands and checked their actual outputs, including database migrations and the deployed backend health endpoint.
 
-I made the final technical decisions myself and paid attention to security requirements, especially admin authorization, database configuration, and protecting credentials. When something could not be verified, such as the production admin login issue, I treated it as unresolved rather than claiming it was fixed.
+I made the final technical decisions myself and paid attention to security requirements, especially admin authorization, database configuration, and protecting credentials. When something could not be verified, I treated it as unresolved rather than claiming it was fixed.
 
 Overall, AI acted as a development assistant that helped me save time and explore solutions, while I remained responsible for understanding, reviewing, and validating the work.
