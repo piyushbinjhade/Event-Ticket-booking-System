@@ -121,7 +121,7 @@ export function AdminEventsPage() {
   }
 
   async function deleteEvent(event: Event) {
-    if (!token || !window.confirm(`Soft-delete ${event.name}?`)) return;
+    if (!token || !window.confirm(`Delete ${event.name}?`)) return;
     const action = `delete:${event.id}`;
     setPendingAction(action);
     setMutationError(null);
