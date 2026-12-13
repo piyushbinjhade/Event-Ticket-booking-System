@@ -1,5 +1,15 @@
 const defaultPort = 3000;
 
+export class EnvironmentConfigurationError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "EnvironmentConfigurationError";
+  }
+}
+
 function getPort(value: string | undefined): number {
   if (value === undefined) {
     return defaultPort;
@@ -24,7 +34,10 @@ export const env = {
     const secret = process.env.JWT_SECRET;
 
     if (!secret || secret.length < 32) {
-      throw new Error("JWT_SECRET must be configured with at least 32 characters.");
+      throw new EnvironmentConfigurationError(
+        "JWT_SECRET_INVALID",
+        "JWT_SECRET must be configured with at least 32 characters.",
+      );
     }
 
     return secret;

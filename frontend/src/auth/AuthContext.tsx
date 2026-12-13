@@ -24,6 +24,7 @@ type AuthContextValue = {
   token: string | null;
   isAuthenticated: boolean;
   login(credentials: Credentials): Promise<void>;
+  loginAsAdmin(credentials: Credentials): Promise<boolean>;
   register(credentials: Credentials): Promise<void>;
   logout(): void;
 };
@@ -41,6 +42,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async ({ email, password }: Credentials) => {
     const nextSession = await loginRequest(email, password);
     establishSession(nextSession);
+  }, [establishSession]);
+
+  const loginAsAdmin = useCallback(async ({ email, password }: Credentials) => {
+    clearAuthSession();
+    setSession(null);
+
+    const nextSession = await loginRequest(email, password);
+    if (nextSession.user.role !== "ADMIN") {
+      return false;
+    }
+
+    establishSession(nextSession);
+    return true;
   }, [establishSession]);
 
   const register = useCallback(async ({ email, password }: Credentials) => {
@@ -64,9 +78,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     token: session?.token ?? null,
     isAuthenticated: session !== null,
     login,
+    loginAsAdmin,
     register,
     logout,
-  }), [session, login, register, logout]);
+  }), [session, login, loginAsAdmin, register, logout]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

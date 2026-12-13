@@ -5,6 +5,7 @@ import {
   AuthenticatedLayout,
 } from "./pages/AuthenticatedPages";
 import { LoginPage } from "./pages/LoginPage";
+import { AdminLoginPage } from "./pages/AdminLoginPage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { EventsDashboard } from "./features/events/EventsDashboard";
 import { MyBookingsPage } from "./features/bookings/MyBookingsPage";
@@ -16,6 +17,7 @@ export default function App() {
       <Routes>
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/admin/login" element={<AdminLoginPage />} />
         <Route element={<RequireAuthentication />}>
           <Route element={<AuthenticatedLayout />}>
             <Route path="/events" element={<EventsDashboard />} />

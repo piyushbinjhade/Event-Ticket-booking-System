@@ -31,6 +31,117 @@ const adminEmail = "first-admin@example.test";
 const adminPassword = "a-long-production-password";
 const passwordHash = "mocked-bcrypt-password-hash";
 
+type UrlDiagnosticFlags = {
+  databaseUrlPresent: boolean;
+  hasSurroundingWhitespace: boolean;
+  hasPostgresScheme: boolean;
+  urlParsingSucceeded: boolean;
+  hasPostgresProtocol: boolean;
+  hasRenderHostnameSuffix: boolean;
+  hasValidDatabaseName: boolean;
+  hasValidDatabaseNameEncoding: boolean;
+  portValid: boolean;
+  queryParametersAllowed: boolean;
+  hasDuplicateQueryParameters: boolean;
+  hasUrlFragment: boolean;
+  validationSucceeded: boolean;
+};
+
+const validUrlDiagnosticFlags: UrlDiagnosticFlags = {
+  databaseUrlPresent: true,
+  hasSurroundingWhitespace: false,
+  hasPostgresScheme: true,
+  urlParsingSucceeded: true,
+  hasPostgresProtocol: true,
+  hasRenderHostnameSuffix: true,
+  hasValidDatabaseName: true,
+  hasValidDatabaseNameEncoding: true,
+  portValid: true,
+  queryParametersAllowed: true,
+  hasDuplicateQueryParameters: false,
+  hasUrlFragment: false,
+  validationSucceeded: true,
+};
+
+function diagnosticFlags(overrides: Partial<UrlDiagnosticFlags>): UrlDiagnosticFlags {
+  return { ...validUrlDiagnosticFlags, ...overrides };
+}
+
+const completeUrlDiagnosticCases: Array<{
+  label: string;
+  databaseUrl: string;
+  flags: UrlDiagnosticFlags;
+}> = [
+  {
+    label: "malformed syntax",
+    databaseUrl: "not-a-postgresql-url",
+    flags: diagnosticFlags({
+      hasPostgresScheme: false,
+      urlParsingSucceeded: false,
+      hasPostgresProtocol: false,
+      hasRenderHostnameSuffix: false,
+      hasValidDatabaseName: false,
+      hasValidDatabaseNameEncoding: false,
+      portValid: false,
+      queryParametersAllowed: false,
+      validationSucceeded: false,
+    }),
+  },
+  {
+    label: "rejected protocol",
+    databaseUrl: "mysql://admin-user:secret-password@dpg-example-a.oregon-postgres.render.com:5432/event_ticket_booking",
+    flags: diagnosticFlags({ hasPostgresScheme: false, hasPostgresProtocol: false, validationSucceeded: false }),
+  },
+  {
+    label: "rejected hostname",
+    databaseUrl: "postgres://admin-user:secret-password@database.example.test:5432/event_ticket_booking",
+    flags: diagnosticFlags({ hasRenderHostnameSuffix: false, validationSucceeded: false }),
+  },
+  {
+    label: "test database name",
+    databaseUrl: testDatabaseUrl,
+    flags: diagnosticFlags({ hasValidDatabaseName: false, validationSucceeded: false }),
+  },
+  {
+    label: "malformed database-name encoding",
+    databaseUrl: "postgres://admin-user:secret-password@dpg-example-a.oregon-postgres.render.com:5432/event%ZZname?sslmode=require",
+    flags: diagnosticFlags({ hasValidDatabaseName: false, hasValidDatabaseNameEncoding: false, validationSucceeded: false }),
+  },
+  {
+    label: "out-of-range port",
+    databaseUrl: "postgres://admin-user:secret-password@dpg-example-a.oregon-postgres.render.com:65536/event_ticket_booking?sslmode=require",
+    flags: diagnosticFlags({
+      urlParsingSucceeded: false,
+      hasRenderHostnameSuffix: false,
+      hasValidDatabaseName: false,
+      hasValidDatabaseNameEncoding: false,
+      portValid: false,
+      queryParametersAllowed: false,
+      validationSucceeded: false,
+    }),
+  },
+  {
+    label: "unsupported query parameter",
+    databaseUrl: `${renderDatabaseUrl}&application_name=bootstrap`,
+    flags: diagnosticFlags({ queryParametersAllowed: false, validationSucceeded: false }),
+  },
+  {
+    label: "duplicate query parameter",
+    databaseUrl: `${renderDatabaseUrl}&sslmode=require`,
+    flags: diagnosticFlags({ queryParametersAllowed: false, hasDuplicateQueryParameters: true, validationSucceeded: false }),
+  },
+  {
+    label: "URL fragment",
+    databaseUrl: `${renderDatabaseUrl}#fragment`,
+    flags: diagnosticFlags({ hasUrlFragment: true, validationSucceeded: false }),
+  },
+  {
+    label: "surrounding whitespace",
+    databaseUrl: ` ${renderDatabaseUrl} `,
+    flags: diagnosticFlags({ hasSurroundingWhitespace: true, hasPostgresScheme: false, validationSucceeded: false }),
+  },
+];
+
 function bootstrapEnvironment(overrides: Record<string, string | undefined> = {}) {
   return {
     NODE_ENV: "production",
@@ -74,6 +185,41 @@ async function expectSafeDiagnostic(
   expect(output).not.toContain("secret-password");
 }
 
+async function expectUrlStructureDiagnostic(value: string, expected: UrlDiagnosticFlags): Promise<void> {
+  vi.stubEnv("DATABASE_URL", value);
+  vi.stubEnv("TEST_DATABASE_URL", renderDatabaseUrl);
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const script = await loadBootstrapScript();
+  expectEnvironmentUrlDiagnostic(script);
+  expectValidator(script);
+
+  expect(script.reportDatabaseUrlDiagnostic()).toBe(expected.validationSucceeded);
+
+  expect(log).toHaveBeenCalledWith(JSON.stringify(expected));
+  const output = JSON.stringify(log.mock.calls);
+  expect(output).not.toContain("admin-user");
+  expect(output).not.toContain("secret-password");
+  expect(output).not.toContain("render.com");
+  expect(output).not.toContain("event_ticket_booking");
+  expect(output).not.toContain(value);
+  expect(databaseMocks.adapter).not.toHaveBeenCalled();
+  expect(databaseMocks.clientConstructor).not.toHaveBeenCalled();
+
+  if (expected.validationSucceeded) {
+    expect(script.getValidatedProductionDatabaseUrl(value)).toBe(value);
+  } else {
+    expect(() => script.getValidatedProductionDatabaseUrl(value)).toThrow();
+  }
+}
+
+function expectEnvironmentUrlDiagnostic(module: object): asserts module is {
+  reportDatabaseUrlDiagnostic: () => boolean;
+} {
+  if (typeof Reflect.get(module, "reportDatabaseUrlDiagnostic") !== "function") {
+    throw new Error("reportDatabaseUrlDiagnostic is not exported.");
+  }
+}
+
 function expectValidator(module: object): asserts module is {
   getValidatedProductionDatabaseUrl: (value: string | undefined) => string;
 } {
@@ -95,6 +241,7 @@ describe("production admin bootstrap", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.resetModules();
   });
 
@@ -121,12 +268,25 @@ describe("production admin bootstrap", () => {
   });
 
   it.each([
+    ["schema=public", `${renderDatabaseUrl}&schema=public`],
+    ["an omitted port", "postgresql://admin-user:secret-password@dpg-example-a.oregon-postgres.render.com/event_ticket_booking?sslmode=require"],
+  ])("accepts supported URL configuration: %s", async (_case, databaseUrl) => {
+    const script = await loadBootstrapScript();
+    expectValidator(script);
+
+    expect(script.getValidatedProductionDatabaseUrl(databaseUrl)).toBe(databaseUrl);
+  });
+
+  it.each([
     ["localhost", localDatabaseUrl, /DATABASE_URL must target a Render PostgreSQL database/i],
     ["test database", testDatabaseUrl, /DATABASE_URL must not target the test database/i],
     ["non-Render remote host", "postgresql://user:password@db.example.test:5432/event_ticket_booking", /DATABASE_URL must target a Render PostgreSQL database/i],
     ["malformed URL", "not-a-database-url", /DATABASE_URL must be a valid PostgreSQL URL/i],
     ["non-PostgreSQL protocol", "mysql://user:password@db.example.test:5432/event_ticket_booking", /DATABASE_URL must be a valid PostgreSQL URL/i],
+    ["missing database name", "postgresql://user:password@dpg-example-a.oregon-postgres.render.com:5432", /DATABASE_URL must include a database name/i],
+    ["zero port", "postgresql://user:password@dpg-example-a.oregon-postgres.render.com:0/event_ticket_booking", /DATABASE_URL must use a valid port/i],
     ["host override", `${renderDatabaseUrl}&host=remote.example`, /DATABASE_URL query parameters are not allowed/i],
+    ["unsupported schema", `${renderDatabaseUrl}&schema=private`, /DATABASE_URL query parameters are not allowed/i],
     ["duplicate query parameters", `${renderDatabaseUrl}&sslmode=require`, /DATABASE_URL query parameters are not allowed/i],
   ])("rejects an unsafe %s target before constructing Prisma", async (_case, databaseUrl, expectedError) => {
     const script = await loadBootstrapScript();
@@ -326,6 +486,136 @@ describe("production admin bootstrap", () => {
         "Production admin bootstrap stopped: Prisma or account creation failure.",
       );
       expect(databaseMocks.prismaClient.$disconnect).toHaveBeenCalledOnce();
+    });
+
+    it("logs the failing Prisma operation and sanitized error details while keeping the result generic", async () => {
+      databaseMocks.prismaClient.user.create.mockRejectedValue(
+        Object.assign(
+          new Error(
+            `Unique constraint failed; DATABASE_URL=${renderDatabaseUrl}; password=${adminPassword}; passwordHash=${passwordHash}; apiKey=temporary-test-key; docs=https://docs.example.invalid/path?key=temporary-test-key`,
+          ),
+          { name: "PrismaClientKnownRequestError", code: "P2002" },
+        ),
+      );
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      const succeeded = await runBootstrapDiagnostics(bootstrapEnvironment());
+
+      expect(succeeded).toBe(false);
+      expect(errorLog).toHaveBeenCalledWith("Temporary production admin bootstrap diagnostic", {
+        stage: "user.create",
+        errorName: "PrismaClientKnownRequestError",
+        prismaErrorCode: "P2002",
+        message: "Unique constraint failed; DATABASE_URL=[REDACTED]; password=[REDACTED]; passwordHash=[REDACTED]; apiKey=[REDACTED]; docs=[REDACTED]",
+      });
+      expect(errorLog).toHaveBeenCalledWith(
+        "Production admin bootstrap stopped: Prisma or account creation failure.",
+      );
+      const output = JSON.stringify(errorLog.mock.calls);
+      expect(output).not.toContain(renderDatabaseUrl);
+      expect(output).not.toContain(adminEmail);
+      expect(output).not.toContain(adminPassword);
+      expect(output).not.toContain(passwordHash);
+      expect(output).not.toContain("secret-password");
+      expect(output).not.toContain("temporary-test-key");
+      expect(output).not.toContain("docs.example.invalid");
+      expect(databaseMocks.prismaClient.$disconnect).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("local DATABASE_URL structure diagnostic", () => {
+    it.each(completeUrlDiagnosticCases)("reports complete shared validator checks for $label", async ({ databaseUrl, flags }) => {
+      await expectUrlStructureDiagnostic(databaseUrl, flags);
+    });
+
+    it("reports only structural checks from process.env without constructing Prisma", async () => {
+      vi.stubEnv("DATABASE_URL", renderDatabaseUrl);
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const script = await loadBootstrapScript();
+      expectEnvironmentUrlDiagnostic(script);
+
+      script.reportDatabaseUrlDiagnostic();
+
+      expect(log).toHaveBeenCalledWith(JSON.stringify({
+        databaseUrlPresent: true,
+        hasSurroundingWhitespace: false,
+        hasPostgresScheme: true,
+        urlParsingSucceeded: true,
+        hasPostgresProtocol: true,
+        hasRenderHostnameSuffix: true,
+        hasValidDatabaseName: true,
+        hasValidDatabaseNameEncoding: true,
+        portValid: true,
+        queryParametersAllowed: true,
+        hasDuplicateQueryParameters: false,
+        hasUrlFragment: false,
+        validationSucceeded: true,
+      }));
+      const output = JSON.stringify(log.mock.calls);
+      expect(output).not.toContain("admin-user");
+      expect(output).not.toContain("secret-password");
+      expect(output).not.toContain("render.com");
+      expect(output).not.toContain("event_ticket_booking");
+      expect(output).not.toContain(renderDatabaseUrl);
+      expect(databaseMocks.adapter).not.toHaveBeenCalled();
+      expect(databaseMocks.clientConstructor).not.toHaveBeenCalled();
+    });
+
+    it("reports whitespace and malformed-port structure without emitting input", async () => {
+      vi.stubEnv("DATABASE_URL", ` ${renderDatabaseUrl.replace(":5432/", ":65536/")} `);
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const script = await loadBootstrapScript();
+      expectEnvironmentUrlDiagnostic(script);
+
+      script.reportDatabaseUrlDiagnostic();
+
+      expect(log).toHaveBeenCalledWith(JSON.stringify({
+        databaseUrlPresent: true,
+        hasSurroundingWhitespace: true,
+        hasPostgresScheme: false,
+        urlParsingSucceeded: false,
+        hasPostgresProtocol: true,
+        hasRenderHostnameSuffix: false,
+        hasValidDatabaseName: false,
+        hasValidDatabaseNameEncoding: false,
+        portValid: false,
+        queryParametersAllowed: false,
+        hasDuplicateQueryParameters: false,
+        hasUrlFragment: false,
+        validationSucceeded: false,
+      }));
+      expect(JSON.stringify(log.mock.calls)).not.toContain("secret-password");
+      expect(databaseMocks.adapter).not.toHaveBeenCalled();
+      expect(databaseMocks.clientConstructor).not.toHaveBeenCalled();
+    });
+
+    it("reports missing DATABASE_URL without inspecting any fallback", async () => {
+      vi.stubEnv("DATABASE_URL", "");
+      vi.stubEnv("TEST_DATABASE_URL", renderDatabaseUrl);
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const script = await loadBootstrapScript();
+      expectEnvironmentUrlDiagnostic(script);
+
+      script.reportDatabaseUrlDiagnostic();
+
+      expect(log).toHaveBeenCalledWith(JSON.stringify({
+        databaseUrlPresent: false,
+        hasSurroundingWhitespace: false,
+        hasPostgresScheme: false,
+        urlParsingSucceeded: false,
+        hasPostgresProtocol: false,
+        hasRenderHostnameSuffix: false,
+        hasValidDatabaseName: false,
+        hasValidDatabaseNameEncoding: false,
+        portValid: false,
+        queryParametersAllowed: false,
+        hasDuplicateQueryParameters: false,
+        hasUrlFragment: false,
+        validationSucceeded: false,
+      }));
+      expect(JSON.stringify(log.mock.calls)).not.toContain("secret-password");
+      expect(databaseMocks.adapter).not.toHaveBeenCalled();
+      expect(databaseMocks.clientConstructor).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,4 +1,3 @@
-import "dotenv/config";
 import bcrypt from "bcrypt";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../src/generated/prisma/client.js";
@@ -52,10 +51,10 @@ const safeFailureMessages: Record<FailureCategory, string> = {
   prisma: "Production admin bootstrap stopped: Prisma or account creation failure.",
 };
 
-function hasInvalidExplicitPort(value: string): boolean {
-  const match = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i.exec(value);
+function getExplicitPortValidity(value: string): boolean | undefined {
+  const match = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i.exec(value.trim());
   if (!match) {
-    return false;
+    return undefined;
   }
 
   const authority = match[1];
@@ -65,7 +64,7 @@ function hasInvalidExplicitPort(value: string): boolean {
   if (hostPort.startsWith("[")) {
     const closingBracket = hostPort.indexOf("]");
     if (closingBracket < 0) {
-      return false;
+      return undefined;
     }
     const suffix = hostPort.slice(closingBracket + 1);
     if (suffix.startsWith(":")) {
@@ -79,80 +78,150 @@ function hasInvalidExplicitPort(value: string): boolean {
   }
 
   if (portText === undefined) {
-    return false;
+    return undefined;
   }
   if (!/^\d+$/.test(portText)) {
-    return true;
+    return false;
   }
 
   const port = Number(portText);
-  return !Number.isSafeInteger(port) || port < 1 || port > 65535;
+  return Number.isSafeInteger(port) && port >= 1 && port <= 65535;
 }
 
-export function getValidatedProductionDatabaseUrl(value: string | undefined): string {
-  if (!value) {
-    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL is required for the production admin bootstrap.");
-  }
+type ProductionDatabaseUrlChecks = {
+  databaseUrlPresent: boolean;
+  hasSurroundingWhitespace: boolean;
+  hasPostgresScheme: boolean;
+  urlParsingSucceeded: boolean;
+  hasPostgresProtocol: boolean;
+  hasRenderHostnameSuffix: boolean;
+  hasValidDatabaseName: boolean;
+  hasValidDatabaseNameEncoding: boolean;
+  portValid: boolean;
+  queryParametersAllowed: boolean;
+  hasDuplicateQueryParameters: boolean;
+  hasUrlFragment: boolean;
+  validationSucceeded: boolean;
+};
 
-  if (value.trim() !== value) {
-    throw new DatabaseUrlValidationFailure("database-url-whitespace", "DATABASE_URL must not contain surrounding whitespace.");
+type ProductionDatabaseUrlValidation = {
+  checks: ProductionDatabaseUrlChecks;
+  connectionString?: string;
+  failure?: DatabaseUrlValidationFailure;
+};
+
+export function validateProductionDatabaseUrl(value: string | undefined): ProductionDatabaseUrlValidation {
+  const checks: ProductionDatabaseUrlChecks = {
+    databaseUrlPresent: typeof value === "string" && value.length > 0,
+    hasSurroundingWhitespace: typeof value === "string" && value.trim() !== value,
+    hasPostgresScheme: typeof value === "string" && /^postgres(?:ql)?:\/\//i.test(value),
+    urlParsingSucceeded: false,
+    hasPostgresProtocol: typeof value === "string" && /^postgres(?:ql)?:\/\//i.test(value.trim()),
+    hasRenderHostnameSuffix: false,
+    hasValidDatabaseName: false,
+    hasValidDatabaseNameEncoding: false,
+    portValid: false,
+    queryParametersAllowed: false,
+    hasDuplicateQueryParameters: false,
+    hasUrlFragment: typeof value === "string" && value.includes("#"),
+    validationSucceeded: false,
+  };
+
+  let failure: DatabaseUrlValidationFailure | undefined;
+  const reject = (category: DatabaseUrlFailureCategory, message: string) => {
+    failure ??= new DatabaseUrlValidationFailure(category, message);
+  };
+
+  if (typeof value !== "string" || value.length === 0) {
+    reject("database-url-malformed", "DATABASE_URL is required for the production admin bootstrap.");
+    return { checks, failure };
+  }
+  if (checks.hasSurroundingWhitespace) {
+    reject("database-url-whitespace", "DATABASE_URL must not contain surrounding whitespace.");
   }
 
   let databaseUrl: URL;
   try {
     databaseUrl = new URL(value);
+    checks.urlParsingSucceeded = true;
   } catch {
-    if (hasInvalidExplicitPort(value)) {
-      throw new DatabaseUrlValidationFailure("database-url-port", "DATABASE_URL must use a valid port.");
+    if (getExplicitPortValidity(value) === false) {
+      reject("database-url-port", "DATABASE_URL must use a valid port.");
+    } else {
+      reject("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
     }
-    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
+    return { checks, failure };
   }
 
-  if (databaseUrl.protocol !== "postgres:" && databaseUrl.protocol !== "postgresql:") {
-    throw new DatabaseUrlValidationFailure("database-url-protocol", "DATABASE_URL must be a valid PostgreSQL URL.");
-  }
+  checks.hasPostgresProtocol = databaseUrl.protocol === "postgres:" || databaseUrl.protocol === "postgresql:";
+  checks.hasRenderHostnameSuffix = databaseUrl.hostname.length > ".render.com".length
+    && databaseUrl.hostname.endsWith(".render.com");
+  checks.portValid = getExplicitPortValidity(value) !== false;
+  checks.hasUrlFragment ||= Boolean(databaseUrl.hash);
 
-  if (databaseUrl.port === "0") {
-    throw new DatabaseUrlValidationFailure("database-url-port", "DATABASE_URL must use a valid port.");
-  }
-
-  if (!databaseUrl.hostname.endsWith(".render.com")) {
-    throw new DatabaseUrlValidationFailure("database-url-hostname", "DATABASE_URL must target a Render PostgreSQL database.");
-  }
-
-  if (value.includes("#") || databaseUrl.hash) {
-    throw new DatabaseUrlValidationFailure("database-url-fragment", "DATABASE_URL fragments are not allowed.");
-  }
-
-  let databaseName: string;
+  let databaseName: string | undefined;
   try {
     databaseName = decodeURIComponent(databaseUrl.pathname.slice(1));
+    checks.hasValidDatabaseNameEncoding = true;
   } catch {
-    throw new DatabaseUrlValidationFailure("database-url-encoding", "DATABASE_URL database name encoding is invalid.");
+    reject("database-url-encoding", "DATABASE_URL database name encoding is invalid.");
   }
-
-  if (!databaseName) {
-    throw new DatabaseUrlValidationFailure("database-url-database", "DATABASE_URL must include a database name.");
-  }
-  if (databaseName === testDatabaseName) {
-    throw new DatabaseUrlValidationFailure("database-url-database", "DATABASE_URL must not target the test database.");
-  }
+  checks.hasValidDatabaseName = Boolean(databaseName) && databaseName !== testDatabaseName;
 
   const queryParameterNames = new Set<string>();
+  checks.queryParametersAllowed = true;
   for (const [name, parameterValue] of databaseUrl.searchParams) {
     if (queryParameterNames.has(name)) {
-      throw new DatabaseUrlValidationFailure("database-url-query", "DATABASE_URL query parameters are not allowed.");
+      checks.hasDuplicateQueryParameters = true;
+      checks.queryParametersAllowed = false;
+      continue;
     }
     queryParameterNames.add(name);
 
     const allowedParameter = (name === "sslmode" && parameterValue === "require")
       || (name === "schema" && parameterValue === "public");
     if (!allowedParameter) {
-      throw new DatabaseUrlValidationFailure("database-url-query", "DATABASE_URL query parameters are not allowed.");
+      checks.queryParametersAllowed = false;
     }
   }
 
-  return value;
+  if (!checks.hasPostgresProtocol) {
+    reject("database-url-protocol", "DATABASE_URL must be a valid PostgreSQL URL.");
+  } else if (!checks.hasRenderHostnameSuffix) {
+    reject("database-url-hostname", "DATABASE_URL must target a Render PostgreSQL database.");
+  } else if (!checks.portValid) {
+    reject("database-url-port", "DATABASE_URL must use a valid port.");
+  } else if (checks.hasUrlFragment) {
+    reject("database-url-fragment", "DATABASE_URL fragments are not allowed.");
+  } else if (!checks.hasValidDatabaseNameEncoding) {
+    reject("database-url-encoding", "DATABASE_URL database name encoding is invalid.");
+  } else if (!checks.hasValidDatabaseName) {
+    reject("database-url-database", databaseName === testDatabaseName
+      ? "DATABASE_URL must not target the test database."
+      : "DATABASE_URL must include a database name.");
+  } else if (!checks.queryParametersAllowed) {
+    reject("database-url-query", "DATABASE_URL query parameters are not allowed.");
+  }
+
+  checks.validationSucceeded = failure === undefined;
+  return checks.validationSucceeded
+    ? { checks, connectionString: value }
+    : { checks, failure };
+}
+
+export function getValidatedProductionDatabaseUrl(value: string | undefined): string {
+  const validation = validateProductionDatabaseUrl(value);
+  if (validation.connectionString === undefined) {
+    throw validation.failure
+      ?? new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL is invalid or rejected.");
+  }
+  return validation.connectionString;
+}
+
+export function reportDatabaseUrlDiagnostic(): boolean {
+  const { checks } = validateProductionDatabaseUrl(process.env.DATABASE_URL);
+  console.log(JSON.stringify(checks));
+  return checks.validationSucceeded;
 }
 
 function getAdminCredentials(environment: Record<string, string | undefined>) {
@@ -237,34 +306,92 @@ function categorizePrismaFailure(error: unknown): ProductionBootstrapFailure {
   return new ProductionBootstrapFailure(isDatabaseConnectionFailure(error) ? "connection" : "prisma");
 }
 
+function sanitizeDiagnosticMessage(message: string, secrets: Array<string | undefined>): string {
+  let sanitized = message;
+  for (const secret of secrets.filter((value): value is string => Boolean(value)).sort((left, right) => right.length - left.length)) {
+    sanitized = sanitized.split(secret).join("[REDACTED]");
+  }
+
+  return sanitized
+    .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'`<>]+/gi, "[REDACTED]")
+    .replace(
+      /\b([A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|AUTHORIZATION|CREDENTIAL|CONNECTION[_-]?STRING|DATABASE[_-]?URL)[A-Z0-9_]*)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      "$1=[REDACTED]",
+    )
+    .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
+    .slice(0, 500);
+}
+
+function reportBootstrapError(
+  stage: string,
+  error: unknown,
+  secrets: Array<string | undefined>,
+): void {
+  const errorName = error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(error.name)
+    ? error.name
+    : "UnknownError";
+  const rawCode = typeof error === "object" && error !== null
+    ? Reflect.get(error, "code")
+    : undefined;
+  const prismaErrorCode = typeof rawCode === "string" && /^P\d{4}$/.test(rawCode)
+    ? rawCode
+    : undefined;
+  const message = error instanceof Error
+    ? sanitizeDiagnosticMessage(error.message, secrets)
+    : "A non-Error value was thrown.";
+
+  console.error("Temporary production admin bootstrap diagnostic", {
+    stage,
+    errorName,
+    prismaErrorCode,
+    message,
+  });
+}
+
 export async function bootstrapProductionAdmin(
   environment: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   const { connectionString, email, password } = validateBootstrapEnvironment(environment);
   let prisma: PrismaClient | undefined;
   let failure: ProductionBootstrapFailure | undefined;
+  let passwordHash: string | undefined;
+  let stage = "adapter-construction";
+  const diagnosticSecrets = [connectionString, email, password];
 
   try {
     const adapter = new PrismaPg({ connectionString });
+    stage = "client-construction";
     prisma = new PrismaClient({ adapter });
 
+    stage = "user.lookup";
     const existingUser = await prisma.user.findUnique({ where: { email } });
     if (existingUser) {
       throw new ProductionBootstrapFailure("existing-email", "A user with this email already exists; no changes were made.");
     }
 
-    const passwordHash = await bcrypt.hash(password, bcryptWorkFactor);
+    stage = "password.hash";
+    passwordHash = await bcrypt.hash(password, bcryptWorkFactor);
+    diagnosticSecrets.push(passwordHash);
+
+    stage = "user.create";
     await prisma.user.create({
       data: { email, passwordHash, role: "ADMIN" },
       select: { id: true, email: true, role: true },
     });
   } catch (error) {
+    if (!(error instanceof ProductionBootstrapFailure)) {
+      reportBootstrapError(stage, error, diagnosticSecrets);
+    }
     failure = categorizePrismaFailure(error);
   } finally {
     if (prisma) {
+      stage = "prisma.disconnect";
       try {
         await prisma.$disconnect();
       } catch (error) {
+        if (!(error instanceof ProductionBootstrapFailure)) {
+          reportBootstrapError(stage, error, diagnosticSecrets);
+        }
         failure ??= categorizePrismaFailure(error);
       }
     }
@@ -296,9 +423,15 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
-  runProductionAdminBootstrap(process.env).then((succeeded) => {
-    if (!succeeded) {
+  if (process.argv.includes("--diagnose-url")) {
+    if (!reportDatabaseUrlDiagnostic()) {
       process.exitCode = 1;
     }
-  });
+  } else {
+    runProductionAdminBootstrap(process.env).then((succeeded) => {
+      if (!succeeded) {
+        process.exitCode = 1;
+      }
+    });
+  }
 }

@@ -85,6 +85,9 @@ export function LoginPage() {
       <p className="mt-6 text-center text-sm text-slate-400">
         New here? <Link className="font-medium text-cyan-300 hover:text-cyan-200" to="/register">Create an account</Link>
       </p>
+      <p className="mt-3 text-center text-sm text-slate-400">
+        Administrator? <Link className="font-medium text-cyan-300 hover:text-cyan-200" to="/admin/login">Admin Login</Link>
+      </p>
     </AuthLayout>
   );
 }

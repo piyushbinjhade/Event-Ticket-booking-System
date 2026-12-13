@@ -17,7 +17,9 @@
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
     "seed:admin": "tsx scripts/seed-development-admin.ts",
-    "bootstrap:admin:production": "tsx scripts/bootstrap-production-admin.ts"
+    "bootstrap:admin:production": "tsx scripts/bootstrap-production-admin.ts",
+    "bootstrap:admin:diagnose-url": "tsx scripts/bootstrap-production-admin.ts --diagnose-url",
+    "bootstrap:admin:direct": "tsx scripts/bootstrap-production-admin-direct.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",

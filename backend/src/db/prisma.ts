@@ -7,6 +7,7 @@ const globalForPrisma = globalThis as typeof globalThis & {
 };
 
 let selectedPrismaClient: PrismaClient | undefined;
+let productionPrismaClient: PrismaClient | undefined;
 
 export function setPrismaClientForIntegrationTests(
   client: PrismaClient,
@@ -23,6 +24,10 @@ export function getPrismaClient(): PrismaClient {
     return globalForPrisma.prisma;
   }
 
+  if (process.env.NODE_ENV === "production" && productionPrismaClient) {
+    return productionPrismaClient;
+  }
+
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error("DATABASE_URL must be set before creating the Prisma client.");
@@ -31,7 +36,9 @@ export function getPrismaClient(): PrismaClient {
   const adapter = new PrismaPg({ connectionString });
   const client = new PrismaClient({ adapter });
 
-  if (process.env.NODE_ENV !== "production") {
+  if (process.env.NODE_ENV === "production") {
+    productionPrismaClient = client;
+  } else {
     globalForPrisma.prisma = client;
   }
 
