@@ -213,7 +213,9 @@ describe("Events API", () => {
     it("lists upcoming non-deleted events with the established event envelope", async () => {
       const admin = await createAuthContext("ADMIN");
       const user = await createAuthContext("USER");
-      const upcoming = await createEvent(admin);
+      const upcoming = await createEvent(admin, {
+        startsAt: new Date(Date.now() + 60 * 1000).toISOString(),
+      });
       const past = await createEvent(admin, {
         startsAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
       });
@@ -255,10 +257,13 @@ describe("Events API", () => {
     it("searches by name, venue and category", async () => {
       const admin = await createAuthContext("ADMIN");
       const user = await createAuthContext("USER");
+      const name = uniqueValue("Search Gala");
+      const venue = uniqueValue("Harbor Pavilion");
+      const category = uniqueValue("community");
       const target = await createEvent(admin, {
-        name: "Unique Search Gala",
-        venue: "Harbor Pavilion",
-        category: "community",
+        name,
+        venue,
+        category,
       });
       const distractor = await createEvent(admin, {
         name: "Different Event",
@@ -267,9 +272,9 @@ describe("Events API", () => {
       });
 
       for (const filter of [
-        { name: "Unique Search Gala" },
-        { venue: "Harbor Pavilion" },
-        { category: "community" },
+        { name },
+        { venue },
+        { category },
       ]) {
         const response = await search(user, filter);
         expect(response.status).toBe(200);
@@ -282,10 +287,12 @@ describe("Events API", () => {
     it("filters by startDate and endDate", async () => {
       const admin = await createAuthContext("ADMIN");
       const user = await createAuthContext("USER");
-      const inside = await createEvent(admin, { startsAt: "2031-06-15T12:00:00.000Z" });
-      const before = await createEvent(admin, { startsAt: "2031-05-15T12:00:00.000Z" });
-      await createEvent(admin, { startsAt: "2031-07-15T12:00:00.000Z" });
+      const category = uniqueValue("date-range");
+      const inside = await createEvent(admin, { startsAt: "2031-06-15T12:00:00.000Z", category });
+      const before = await createEvent(admin, { startsAt: "2031-05-15T12:00:00.000Z", category });
+      await createEvent(admin, { startsAt: "2031-07-15T12:00:00.000Z", category });
       const response = await search(user, {
+        category,
         startDate: "2031-06-01T00:00:00.000Z",
         endDate: "2031-06-30T23:59:59.999Z",
       });
@@ -299,13 +306,14 @@ describe("Events API", () => {
     it("filters by minimum and maximum ticket price in paise", async () => {
       const admin = await createAuthContext("ADMIN");
       const user = await createAuthContext("USER");
-      const below = await createEvent(admin, { ticketPricePaise: 10000 });
-      const inside = await createEvent(admin, { ticketPricePaise: 30000 });
-      const above = await createEvent(admin, { ticketPricePaise: 70000 });
+      const category = uniqueValue("price-range");
+      const below = await createEvent(admin, { ticketPricePaise: 10000, category });
+      const inside = await createEvent(admin, { ticketPricePaise: 30000, category });
+      const above = await createEvent(admin, { ticketPricePaise: 70000, category });
 
-      const minimum = await search(user, { minPricePaise: "25000" });
-      const maximum = await search(user, { maxPricePaise: "50000" });
-      const range = await search(user, { minPricePaise: "25000", maxPricePaise: "50000" });
+      const minimum = await search(user, { category, minPricePaise: "25000" });
+      const maximum = await search(user, { category, maxPricePaise: "50000" });
+      const range = await search(user, { category, minPricePaise: "25000", maxPricePaise: "50000" });
 
       const minimumIds = (minimum.body.events as EventResponse[]).map((event) => event.id);
       const maximumIds = (maximum.body.events as EventResponse[]).map((event) => event.id);
@@ -326,17 +334,20 @@ describe("Events API", () => {
     it("combines text, category, date and price filters", async () => {
       const admin = await createAuthContext("ADMIN");
       const user = await createAuthContext("USER");
+      const name = uniqueValue("Combined Filter");
+      const venue = uniqueValue("North Hall");
+      const category = uniqueValue("combined");
       const target = await createEvent(admin, {
-        name: "Combined Filter Night",
-        venue: "North Hall",
-        category: "community",
+        name,
+        venue,
+        category,
         startsAt: "2032-08-20T10:00:00.000Z",
         ticketPricePaise: 42000,
       });
       const response = await search(user, {
-        name: "Combined Filter",
-        venue: "North Hall",
-        category: "community",
+        name,
+        venue,
+        category,
         startDate: "2032-08-01T00:00:00.000Z",
         endDate: "2032-08-31T23:59:59.999Z",
         minPricePaise: "40000",
