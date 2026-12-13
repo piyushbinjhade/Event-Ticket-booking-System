@@ -1,0 +1,22 @@
+# Environment files and local secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Build output and test artifacts
+dist/
+coverage/
+*.tsbuildinfo
+
+# Generated Prisma Client
+backend/src/generated/prisma/
+
+# Local logs and editor/OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
