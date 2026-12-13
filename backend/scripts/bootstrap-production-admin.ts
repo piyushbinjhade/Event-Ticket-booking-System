@@ -11,6 +11,10 @@ const testDatabaseName = "event_ticket_booking_test";
 
 type DatabaseUrlFailureCategory =
   | "database-url-malformed"
+  | "database-url-port"
+  | "database-url-whitespace"
+  | "database-url-fragment"
+  | "database-url-encoding"
   | "database-url-protocol"
   | "database-url-hostname"
   | "database-url-database"
@@ -33,7 +37,11 @@ class ProductionBootstrapFailure extends Error {
 
 const safeFailureMessages: Record<FailureCategory, string> = {
   configuration: "Production admin bootstrap stopped: invalid production confirmation or NODE_ENV.",
-  "database-url-malformed": "Production admin bootstrap stopped: database URL rejected (malformed).",
+  "database-url-malformed": "Production admin bootstrap stopped: database URL rejected (malformed syntax).",
+  "database-url-port": "Production admin bootstrap stopped: database URL rejected (port).",
+  "database-url-whitespace": "Production admin bootstrap stopped: database URL rejected (surrounding whitespace).",
+  "database-url-fragment": "Production admin bootstrap stopped: database URL rejected (fragment).",
+  "database-url-encoding": "Production admin bootstrap stopped: database URL rejected (database-name encoding).",
   "database-url-protocol": "Production admin bootstrap stopped: database URL rejected (protocol).",
   "database-url-hostname": "Production admin bootstrap stopped: database URL rejected (hostname).",
   "database-url-database": "Production admin bootstrap stopped: database URL rejected (database target).",
@@ -44,15 +52,59 @@ const safeFailureMessages: Record<FailureCategory, string> = {
   prisma: "Production admin bootstrap stopped: Prisma or account creation failure.",
 };
 
+function hasInvalidExplicitPort(value: string): boolean {
+  const match = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i.exec(value);
+  if (!match) {
+    return false;
+  }
+
+  const authority = match[1];
+  const hostPort = authority.slice(authority.lastIndexOf("@") + 1);
+  let portText: string | undefined;
+
+  if (hostPort.startsWith("[")) {
+    const closingBracket = hostPort.indexOf("]");
+    if (closingBracket < 0) {
+      return false;
+    }
+    const suffix = hostPort.slice(closingBracket + 1);
+    if (suffix.startsWith(":")) {
+      portText = suffix.slice(1);
+    }
+  } else {
+    const colonIndex = hostPort.lastIndexOf(":");
+    if (colonIndex >= 0) {
+      portText = hostPort.slice(colonIndex + 1);
+    }
+  }
+
+  if (portText === undefined) {
+    return false;
+  }
+  if (!/^\d+$/.test(portText)) {
+    return true;
+  }
+
+  const port = Number(portText);
+  return !Number.isSafeInteger(port) || port < 1 || port > 65535;
+}
+
 export function getValidatedProductionDatabaseUrl(value: string | undefined): string {
   if (!value) {
     throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL is required for the production admin bootstrap.");
+  }
+
+  if (value.trim() !== value) {
+    throw new DatabaseUrlValidationFailure("database-url-whitespace", "DATABASE_URL must not contain surrounding whitespace.");
   }
 
   let databaseUrl: URL;
   try {
     databaseUrl = new URL(value);
   } catch {
+    if (hasInvalidExplicitPort(value)) {
+      throw new DatabaseUrlValidationFailure("database-url-port", "DATABASE_URL must use a valid port.");
+    }
     throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
   }
 
@@ -60,19 +112,23 @@ export function getValidatedProductionDatabaseUrl(value: string | undefined): st
     throw new DatabaseUrlValidationFailure("database-url-protocol", "DATABASE_URL must be a valid PostgreSQL URL.");
   }
 
+  if (databaseUrl.port === "0") {
+    throw new DatabaseUrlValidationFailure("database-url-port", "DATABASE_URL must use a valid port.");
+  }
+
   if (!databaseUrl.hostname.endsWith(".render.com")) {
     throw new DatabaseUrlValidationFailure("database-url-hostname", "DATABASE_URL must target a Render PostgreSQL database.");
   }
 
   if (value.includes("#") || databaseUrl.hash) {
-    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
+    throw new DatabaseUrlValidationFailure("database-url-fragment", "DATABASE_URL fragments are not allowed.");
   }
 
   let databaseName: string;
   try {
     databaseName = decodeURIComponent(databaseUrl.pathname.slice(1));
   } catch {
-    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
+    throw new DatabaseUrlValidationFailure("database-url-encoding", "DATABASE_URL database name encoding is invalid.");
   }
 
   if (!databaseName) {

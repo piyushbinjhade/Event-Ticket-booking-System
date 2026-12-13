@@ -254,16 +254,27 @@ describe("production admin bootstrap", () => {
     });
 
     it.each([
-      ["malformed URL", "not-a-database-url", "Production admin bootstrap stopped: database URL rejected (malformed)."],
+      ["malformed URL", "not-a-database-url", "Production admin bootstrap stopped: database URL rejected (malformed syntax)."],
+      ["invalid port", "postgres://user:password@dpg-example-a.oregon-postgres.render.com:65536/event_ticket_booking?sslmode=require", "Production admin bootstrap stopped: database URL rejected (port)."],
       ["non-PostgreSQL protocol", "mysql://user:password@dpg-example-a.oregon-postgres.render.com:5432/event_ticket_booking", "Production admin bootstrap stopped: database URL rejected (protocol)."],
       ["rejected local URL", localDatabaseUrl, "Production admin bootstrap stopped: database URL rejected (hostname)."],
       ["unapproved hostname", "postgresql://user:password@db.example.test:5432/event_ticket_booking", "Production admin bootstrap stopped: database URL rejected (hostname)."],
       ["test database", testDatabaseUrl, "Production admin bootstrap stopped: database URL rejected (database target)."],
+      ["malformed percent-encoding in database name", "postgres://user:password@dpg-example-a.oregon-postgres.render.com:5432/event%ZZname?sslmode=require", "Production admin bootstrap stopped: database URL rejected (database-name encoding)."],
+      ["URL fragment", `${renderDatabaseUrl}#fragment`, "Production admin bootstrap stopped: database URL rejected (fragment)."],
       ["unsupported query parameter", `${renderDatabaseUrl}&application_name=bootstrap`, "Production admin bootstrap stopped: database URL rejected (query parameters)."],
     ])("reports a safe subcategory for %s without details", async (_case, databaseUrl, message) => {
       await expectSafeDiagnostic(
         bootstrapEnvironment({ DATABASE_URL: databaseUrl }),
         message,
+      );
+      expect(databaseMocks.adapter).not.toHaveBeenCalled();
+    });
+
+    it("rejects surrounding whitespace as a safe malformed-input subcategory", async () => {
+      await expectSafeDiagnostic(
+        bootstrapEnvironment({ DATABASE_URL: ` ${renderDatabaseUrl} ` }),
+        "Production admin bootstrap stopped: database URL rejected (surrounding whitespace).",
       );
       expect(databaseMocks.adapter).not.toHaveBeenCalled();
     });
