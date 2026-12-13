@@ -19,6 +19,7 @@ model User {
   passwordHash String
   role         UserRole @default(USER)
   createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  bookings      Booking[]
 }
 
 model Event {
@@ -34,4 +35,26 @@ model Event {
   createdAt        DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
   deletedAt        DateTime? @db.Timestamptz(3)
+  bookings         Booking[]
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+}
+
+model Booking {
+  id               String        @id @default(uuid()) @db.Uuid
+  userId           String        @db.Uuid
+  eventId          String        @db.Uuid
+  tickets          Int
+  ticketPricePaise Int
+  totalPricePaise  Int
+  bookedAt         DateTime      @default(now()) @db.Timestamptz(3)
+  status           BookingStatus @default(CONFIRMED)
+  user             User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  event            Event         @relation(fields: [eventId], references: [id], onDelete: Restrict)
+
+  @@index([userId, bookedAt])
+  @@index([eventId, status])
 }
