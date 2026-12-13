@@ -47,6 +47,33 @@ async function loadBootstrapScript() {
   return import("../../../scripts/bootstrap-production-admin.js");
 }
 
+async function runBootstrapDiagnostics(environment: Record<string, string | undefined>): Promise<boolean> {
+  const script = await loadBootstrapScript();
+  const candidate: unknown = Reflect.get(script, "runProductionAdminBootstrap");
+  if (typeof candidate !== "function") {
+    throw new Error("runProductionAdminBootstrap is not exported.");
+  }
+  const runner = candidate as (input: Record<string, string | undefined>) => Promise<boolean>;
+  return runner(environment);
+}
+
+async function expectSafeDiagnostic(
+  environment: Record<string, string | undefined>,
+  expectedMessage: string,
+) {
+  const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+  await runBootstrapDiagnostics(environment);
+
+  expect(errorLog).toHaveBeenCalledWith(expectedMessage);
+  const output = JSON.stringify(errorLog.mock.calls);
+  expect(output).not.toContain(renderDatabaseUrl);
+  expect(output).not.toContain(adminEmail);
+  expect(output).not.toContain(adminPassword);
+  expect(output).not.toContain(passwordHash);
+  expect(output).not.toContain("secret-password");
+}
+
 function expectValidator(module: object): asserts module is {
   getValidatedProductionDatabaseUrl: (value: string | undefined) => string;
 } {
@@ -204,5 +231,78 @@ describe("production admin bootstrap", () => {
     expect(databaseMocks.hash).not.toHaveBeenCalled();
     expect(existingUser).toEqual({ id: "existing-id", email: adminEmail, role: "USER", passwordHash: "existing-hash" });
     expect(databaseMocks.prismaClient.$disconnect).toHaveBeenCalledOnce();
+  });
+
+  describe("safe failure diagnostics", () => {
+    it.each([
+      ["invalid NODE_ENV", { NODE_ENV: "development" }],
+      ["invalid confirmation", { PRODUCTION_ADMIN_BOOTSTRAP_CONFIRM: "NO" }],
+    ])("reports %s without details", async (_case, overrides) => {
+      await expectSafeDiagnostic(
+        bootstrapEnvironment(overrides),
+        "Production admin bootstrap stopped: invalid production confirmation or NODE_ENV.",
+      );
+      expect(databaseMocks.adapter).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["malformed URL", "not-a-database-url"],
+      ["rejected local URL", localDatabaseUrl],
+    ])("reports an %s without details", async (_case, databaseUrl) => {
+      await expectSafeDiagnostic(
+        bootstrapEnvironment({ DATABASE_URL: databaseUrl }),
+        "Production admin bootstrap stopped: invalid or rejected database URL.",
+      );
+      expect(databaseMocks.adapter).not.toHaveBeenCalled();
+    });
+
+    it("reports database connection failures without exposing driver details", async () => {
+      databaseMocks.prismaClient.user.findUnique.mockRejectedValue(
+        Object.assign(new Error(`connect ECONNREFUSED ${renderDatabaseUrl}`), { code: "ECONNREFUSED" }),
+      );
+
+      await expectSafeDiagnostic(
+        bootstrapEnvironment(),
+        "Production admin bootstrap stopped: database connection failure.",
+      );
+      expect(databaseMocks.prismaClient.$disconnect).toHaveBeenCalledOnce();
+    });
+
+    it("reports an existing normalized email and preserves the account", async () => {
+      databaseMocks.prismaClient.user.findUnique.mockResolvedValue({
+        id: "existing-id",
+        email: adminEmail,
+        role: "USER",
+        passwordHash: "existing-hash",
+      });
+
+      await expectSafeDiagnostic(
+        bootstrapEnvironment({ PRODUCTION_ADMIN_EMAIL: ` ${adminEmail.toUpperCase()} ` }),
+        "Production admin bootstrap stopped: normalized email already exists; existing account unchanged.",
+      );
+      expect(databaseMocks.prismaClient.user.create).not.toHaveBeenCalled();
+      expect(databaseMocks.prismaClient.user.update).not.toHaveBeenCalled();
+      expect(databaseMocks.prismaClient.$disconnect).toHaveBeenCalledOnce();
+    });
+
+    it("reports credential validation failures without values", async () => {
+      await expectSafeDiagnostic(
+        bootstrapEnvironment({ PRODUCTION_ADMIN_PASSWORD: "short" }),
+        "Production admin bootstrap stopped: credential validation failure.",
+      );
+      expect(databaseMocks.adapter).not.toHaveBeenCalled();
+    });
+
+    it("reports Prisma or account creation failures without driver details", async () => {
+      databaseMocks.prismaClient.user.create.mockRejectedValue(
+        new Error(`Prisma create failed for ${adminEmail} using ${renderDatabaseUrl} and ${passwordHash}`),
+      );
+
+      await expectSafeDiagnostic(
+        bootstrapEnvironment(),
+        "Production admin bootstrap stopped: Prisma or account creation failure.",
+      );
+      expect(databaseMocks.prismaClient.$disconnect).toHaveBeenCalledOnce();
+    });
   });
 });

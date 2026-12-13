@@ -9,6 +9,24 @@ const bcryptWorkFactor = 12;
 const confirmationValue = "I_CONFIRM_PRODUCTION_ADMIN_BOOTSTRAP";
 const testDatabaseName = "event_ticket_booking_test";
 
+type FailureCategory = "configuration" | "database-url" | "connection" | "existing-email" | "credentials" | "prisma";
+
+class ProductionBootstrapFailure extends Error {
+  constructor(readonly category: FailureCategory, message = "Production admin bootstrap failed.") {
+    super(message);
+    this.name = "ProductionBootstrapFailure";
+  }
+}
+
+const safeFailureMessages: Record<FailureCategory, string> = {
+  configuration: "Production admin bootstrap stopped: invalid production confirmation or NODE_ENV.",
+  "database-url": "Production admin bootstrap stopped: invalid or rejected database URL.",
+  connection: "Production admin bootstrap stopped: database connection failure.",
+  "existing-email": "Production admin bootstrap stopped: normalized email already exists; existing account unchanged.",
+  credentials: "Production admin bootstrap stopped: credential validation failure.",
+  prisma: "Production admin bootstrap stopped: Prisma or account creation failure.",
+};
+
 export function getValidatedProductionDatabaseUrl(value: string | undefined): string {
   if (!value) {
     throw new Error("DATABASE_URL is required for the production admin bootstrap.");
@@ -88,28 +106,76 @@ function getAdminCredentials(environment: Record<string, string | undefined>) {
 
 function validateBootstrapEnvironment(environment: Record<string, string | undefined>) {
   if (environment.NODE_ENV !== "production") {
-    throw new Error("NODE_ENV must be set to production for this bootstrap.");
+    throw new ProductionBootstrapFailure("configuration", "NODE_ENV must be set to production for this bootstrap.");
   }
   if (environment.PRODUCTION_ADMIN_BOOTSTRAP_CONFIRM !== confirmationValue) {
-    throw new Error("Explicit production admin bootstrap confirmation is required.");
+    throw new ProductionBootstrapFailure("configuration", "Explicit production admin bootstrap confirmation is required.");
   }
 
-  const connectionString = getValidatedProductionDatabaseUrl(environment.DATABASE_URL);
-  const credentials = getAdminCredentials(environment);
+  let connectionString: string;
+  try {
+    connectionString = getValidatedProductionDatabaseUrl(environment.DATABASE_URL);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "DATABASE_URL is invalid or rejected.";
+    throw new ProductionBootstrapFailure("database-url", message);
+  }
+
+  let credentials: ReturnType<typeof getAdminCredentials>;
+  try {
+    credentials = getAdminCredentials(environment);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Production admin credentials are invalid.";
+    throw new ProductionBootstrapFailure("credentials", message);
+  }
+
   return { connectionString, ...credentials };
+}
+
+function isDatabaseConnectionFailure(error: unknown): boolean {
+  const connectionCodes = new Set([
+    "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH",
+    "ENOTFOUND", "EAI_AGAIN", "P1000", "P1001", "P1002", "P1003", "P1010", "P1011",
+    "08000", "08001", "08003", "08006", "28000", "28P01", "3D000", "57P01", "57P03",
+  ]);
+
+  let current = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    if (current.name === "PrismaClientInitializationError") {
+      return true;
+    }
+
+    const code: unknown = Reflect.get(current, "code");
+    if (typeof code === "string" && connectionCodes.has(code)) {
+      return true;
+    }
+
+    current = current.cause;
+  }
+
+  return false;
+}
+
+function categorizePrismaFailure(error: unknown): ProductionBootstrapFailure {
+  if (error instanceof ProductionBootstrapFailure) {
+    return error;
+  }
+  return new ProductionBootstrapFailure(isDatabaseConnectionFailure(error) ? "connection" : "prisma");
 }
 
 export async function bootstrapProductionAdmin(
   environment: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   const { connectionString, email, password } = validateBootstrapEnvironment(environment);
-  const adapter = new PrismaPg({ connectionString });
-  const prisma = new PrismaClient({ adapter });
+  let prisma: PrismaClient | undefined;
+  let failure: ProductionBootstrapFailure | undefined;
 
   try {
+    const adapter = new PrismaPg({ connectionString });
+    prisma = new PrismaClient({ adapter });
+
     const existingUser = await prisma.user.findUnique({ where: { email } });
     if (existingUser) {
-      throw new Error("A user with this email already exists; no changes were made.");
+      throw new ProductionBootstrapFailure("existing-email", "A user with this email already exists; no changes were made.");
     }
 
     const passwordHash = await bcrypt.hash(password, bcryptWorkFactor);
@@ -117,10 +183,35 @@ export async function bootstrapProductionAdmin(
       data: { email, passwordHash, role: "ADMIN" },
       select: { id: true, email: true, role: true },
     });
-
-    console.log("Production admin account created.");
+  } catch (error) {
+    failure = categorizePrismaFailure(error);
   } finally {
-    await prisma.$disconnect();
+    if (prisma) {
+      try {
+        await prisma.$disconnect();
+      } catch (error) {
+        failure ??= categorizePrismaFailure(error);
+      }
+    }
+  }
+
+  if (failure) {
+    throw failure;
+  }
+
+  console.log("Production admin account created.");
+}
+
+export async function runProductionAdminBootstrap(
+  environment: Record<string, string | undefined> = process.env,
+): Promise<boolean> {
+  try {
+    await bootstrapProductionAdmin(environment);
+    return true;
+  } catch (error) {
+    const failure = categorizePrismaFailure(error);
+    console.error(safeFailureMessages[failure.category]);
+    return false;
   }
 }
 
@@ -130,8 +221,9 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
-  bootstrapProductionAdmin(process.env).catch(() => {
-    console.error("Production admin bootstrap failed. Verify configuration and check whether the account already exists.");
-    process.exitCode = 1;
+  runProductionAdminBootstrap(process.env).then((succeeded) => {
+    if (!succeeded) {
+      process.exitCode = 1;
+    }
   });
 }
