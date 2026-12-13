@@ -112,6 +112,14 @@ describe("production admin bootstrap", () => {
     expect(script.getValidatedProductionDatabaseUrl(renderDatabaseUrl)).toBe(renderDatabaseUrl);
   });
 
+  it("accepts the Render External Database URL form using postgres and sslmode=require", async () => {
+    const script = await loadBootstrapScript();
+    expectValidator(script);
+    const externalUrl = "postgres://admin-user:secret-password@dpg-example-a.oregon-postgres.render.com:5432/event_ticket_booking?sslmode=require";
+
+    expect(script.getValidatedProductionDatabaseUrl(externalUrl)).toBe(externalUrl);
+  });
+
   it.each([
     ["localhost", localDatabaseUrl, /DATABASE_URL must target a Render PostgreSQL database/i],
     ["test database", testDatabaseUrl, /DATABASE_URL must not target the test database/i],
@@ -246,12 +254,16 @@ describe("production admin bootstrap", () => {
     });
 
     it.each([
-      ["malformed URL", "not-a-database-url"],
-      ["rejected local URL", localDatabaseUrl],
-    ])("reports an %s without details", async (_case, databaseUrl) => {
+      ["malformed URL", "not-a-database-url", "Production admin bootstrap stopped: database URL rejected (malformed)."],
+      ["non-PostgreSQL protocol", "mysql://user:password@dpg-example-a.oregon-postgres.render.com:5432/event_ticket_booking", "Production admin bootstrap stopped: database URL rejected (protocol)."],
+      ["rejected local URL", localDatabaseUrl, "Production admin bootstrap stopped: database URL rejected (hostname)."],
+      ["unapproved hostname", "postgresql://user:password@db.example.test:5432/event_ticket_booking", "Production admin bootstrap stopped: database URL rejected (hostname)."],
+      ["test database", testDatabaseUrl, "Production admin bootstrap stopped: database URL rejected (database target)."],
+      ["unsupported query parameter", `${renderDatabaseUrl}&application_name=bootstrap`, "Production admin bootstrap stopped: database URL rejected (query parameters)."],
+    ])("reports a safe subcategory for %s without details", async (_case, databaseUrl, message) => {
       await expectSafeDiagnostic(
         bootstrapEnvironment({ DATABASE_URL: databaseUrl }),
-        "Production admin bootstrap stopped: invalid or rejected database URL.",
+        message,
       );
       expect(databaseMocks.adapter).not.toHaveBeenCalled();
     });

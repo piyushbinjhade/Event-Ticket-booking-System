@@ -9,7 +9,20 @@ const bcryptWorkFactor = 12;
 const confirmationValue = "I_CONFIRM_PRODUCTION_ADMIN_BOOTSTRAP";
 const testDatabaseName = "event_ticket_booking_test";
 
-type FailureCategory = "configuration" | "database-url" | "connection" | "existing-email" | "credentials" | "prisma";
+type DatabaseUrlFailureCategory =
+  | "database-url-malformed"
+  | "database-url-protocol"
+  | "database-url-hostname"
+  | "database-url-database"
+  | "database-url-query";
+type FailureCategory = "configuration" | DatabaseUrlFailureCategory | "connection" | "existing-email" | "credentials" | "prisma";
+
+class DatabaseUrlValidationFailure extends Error {
+  constructor(readonly category: DatabaseUrlFailureCategory, message: string) {
+    super(message);
+    this.name = "DatabaseUrlValidationFailure";
+  }
+}
 
 class ProductionBootstrapFailure extends Error {
   constructor(readonly category: FailureCategory, message = "Production admin bootstrap failed.") {
@@ -20,7 +33,11 @@ class ProductionBootstrapFailure extends Error {
 
 const safeFailureMessages: Record<FailureCategory, string> = {
   configuration: "Production admin bootstrap stopped: invalid production confirmation or NODE_ENV.",
-  "database-url": "Production admin bootstrap stopped: invalid or rejected database URL.",
+  "database-url-malformed": "Production admin bootstrap stopped: database URL rejected (malformed).",
+  "database-url-protocol": "Production admin bootstrap stopped: database URL rejected (protocol).",
+  "database-url-hostname": "Production admin bootstrap stopped: database URL rejected (hostname).",
+  "database-url-database": "Production admin bootstrap stopped: database URL rejected (database target).",
+  "database-url-query": "Production admin bootstrap stopped: database URL rejected (query parameters).",
   connection: "Production admin bootstrap stopped: database connection failure.",
   "existing-email": "Production admin bootstrap stopped: normalized email already exists; existing account unchanged.",
   credentials: "Production admin bootstrap stopped: credential validation failure.",
@@ -29,53 +46,53 @@ const safeFailureMessages: Record<FailureCategory, string> = {
 
 export function getValidatedProductionDatabaseUrl(value: string | undefined): string {
   if (!value) {
-    throw new Error("DATABASE_URL is required for the production admin bootstrap.");
+    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL is required for the production admin bootstrap.");
   }
 
   let databaseUrl: URL;
   try {
     databaseUrl = new URL(value);
   } catch {
-    throw new Error("DATABASE_URL must be a valid PostgreSQL URL.");
+    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
   }
 
   if (databaseUrl.protocol !== "postgres:" && databaseUrl.protocol !== "postgresql:") {
-    throw new Error("DATABASE_URL must be a valid PostgreSQL URL.");
+    throw new DatabaseUrlValidationFailure("database-url-protocol", "DATABASE_URL must be a valid PostgreSQL URL.");
   }
 
   if (!databaseUrl.hostname.endsWith(".render.com")) {
-    throw new Error("DATABASE_URL must target a Render PostgreSQL database.");
+    throw new DatabaseUrlValidationFailure("database-url-hostname", "DATABASE_URL must target a Render PostgreSQL database.");
   }
 
   if (value.includes("#") || databaseUrl.hash) {
-    throw new Error("DATABASE_URL must be a valid PostgreSQL URL.");
+    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
   }
 
   let databaseName: string;
   try {
     databaseName = decodeURIComponent(databaseUrl.pathname.slice(1));
   } catch {
-    throw new Error("DATABASE_URL must be a valid PostgreSQL URL.");
+    throw new DatabaseUrlValidationFailure("database-url-malformed", "DATABASE_URL must be a valid PostgreSQL URL.");
   }
 
   if (!databaseName) {
-    throw new Error("DATABASE_URL must be a valid PostgreSQL URL.");
+    throw new DatabaseUrlValidationFailure("database-url-database", "DATABASE_URL must include a database name.");
   }
   if (databaseName === testDatabaseName) {
-    throw new Error("DATABASE_URL must not target the test database.");
+    throw new DatabaseUrlValidationFailure("database-url-database", "DATABASE_URL must not target the test database.");
   }
 
   const queryParameterNames = new Set<string>();
   for (const [name, parameterValue] of databaseUrl.searchParams) {
     if (queryParameterNames.has(name)) {
-      throw new Error("DATABASE_URL query parameters are not allowed.");
+      throw new DatabaseUrlValidationFailure("database-url-query", "DATABASE_URL query parameters are not allowed.");
     }
     queryParameterNames.add(name);
 
     const allowedParameter = (name === "sslmode" && parameterValue === "require")
       || (name === "schema" && parameterValue === "public");
     if (!allowedParameter) {
-      throw new Error("DATABASE_URL query parameters are not allowed.");
+      throw new DatabaseUrlValidationFailure("database-url-query", "DATABASE_URL query parameters are not allowed.");
     }
   }
 
@@ -116,8 +133,10 @@ function validateBootstrapEnvironment(environment: Record<string, string | undef
   try {
     connectionString = getValidatedProductionDatabaseUrl(environment.DATABASE_URL);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "DATABASE_URL is invalid or rejected.";
-    throw new ProductionBootstrapFailure("database-url", message);
+    if (error instanceof DatabaseUrlValidationFailure) {
+      throw new ProductionBootstrapFailure(error.category, error.message);
+    }
+    throw new ProductionBootstrapFailure("database-url-malformed", "DATABASE_URL is invalid or rejected.");
   }
 
   let credentials: ReturnType<typeof getAdminCredentials>;
